@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Juego de baile</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef0ff;--fg:#1c1650;--hit:#e0187a;--lane:#d5d9fb}
+@media(prefers-color-scheme:dark){:root{--bg:#17123f;--fg:#f1efff;--hit:#ff4fa3;--lane:#282064}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:18px system-ui,sans-serif;text-align:center}
+button,input{font:inherit;padding:12px;margin:6px}
+button{background:var(--hit);color:#fff;border:0;border-radius:8px}
+#pista{position:relative;height:70vh;max-width:420px;margin:auto;overflow:hidden;background:var(--lane)}
+#zona{position:absolute;top:20%;height:22%;left:15%;width:70%;box-sizing:border-box;transform:translateY(-50%);border:6px solid var(--hit);border-radius:16px}
+progress{width:min(320px,90%);height:18px;accent-color:var(--hit)}
+button:disabled{opacity:.45}
+.paso{position:absolute;left:0;width:100%;font-size:80px;line-height:80px;margin-top:-40px}
+#codigo,#marcador{font-size:36px;font-weight:800}
+[hidden]{display:none!important}
+#escena{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:16px}
+#pista{width:min(420px,100%);margin:0}
+#avatar{width:min(400px,100%);height:auto}
+#juicio{position:absolute;top:52%;width:100%;font-size:42px;font-weight:900;pointer-events:none;opacity:0;text-shadow:0 2px 6px #000;z-index:2}
+#juicio.ver{animation:salir .6s ease-out}
+@keyframes salir{0%{opacity:1;transform:scale(1.4)}70%{opacity:1;transform:scale(1)}100%{opacity:0}}
+#pista.bien{box-shadow:inset 0 0 0 10px #16c46b}
+#pista.fallo{box-shadow:inset 0 0 0 10px #ef3340}
+</style>
+</head>
+<body>
+<div id="inicio"><h1>Juego de baile</h1>
+<button id="esPantalla">Esta es la pantalla</button><button id="esControl">Este es mi celular</button></div>
+
+<div id="pantalla" hidden><div>Código: <span id="codigo">…</span></div>
+<div><progress id="enlaceP" max="100" value="10"></progress></div>
+<p><label><input id="con3d" type="checkbox" checked> Mostrar bailarina 3D</label></p>
+<div id="marcador">0</div><div id="aviso">Escribe el código en tu celular</div>
+<div id="escena"><canvas id="avatar" width="400" height="450"></canvas><div id="pista"><div id="zona"></div><div id="juicio" role="status"></div></div></div></div>
+
+<div id="control" hidden>
+<p><input id="cod" inputmode="numeric" placeholder="Código" size="6"></p>
+<p><input id="mp3" type="file" accept="audio/*"></p>
+<p><label>Dificultad <select id="nivel" style="font:inherit;padding:8px"><option value="facil">Fácil</option><option value="normal" selected>Normal</option><option value="dificil">Difícil</option></select></label></p>
+<p><label><input id="inv" type="checkbox"> Invertir direcciones</label></p>
+<p><progress id="carga" max="100" value="0" hidden></progress></p>
+<p><progress id="enlaceC" max="100" value="0" hidden></progress></p>
+<button id="empezar" disabled>Empezar a bailar</button>
+<p id="estado">Elige una canción. Sostén el celular en vertical, con la pantalla hacia ti.</p></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="avatar.js"></script>
+<script>
+const $=id=>document.getElementById(id), PRE='baile-j7q-';
+const FLECHA={arriba:'⬆️',abajo:'⬇️',izq:'⬅️',der:'➡️'};
+
+$('esPantalla').onclick=()=>{
+  $('inicio').hidden=true; $('pantalla').hidden=false;
+  const casilla=$('con3d'), verAvatar=()=>{
+    $('avatar').hidden=!casilla.checked;
+    if(casilla.checked&&!escena3d){try{crearAvatar();}catch(e){casilla.checked=false;casilla.disabled=true;$('avatar').hidden=true;}}
+  };
+  try{casilla.checked=localStorage.getItem('baile3d')!=='no';}catch(e){}
+  casilla.onchange=()=>{try{localStorage.setItem('baile3d',casilla.checked?'si':'no');}catch(e){}verAvatar();};
+  verAvatar();
+  const code=String(Math.floor(1000+Math.random()*9000));
+  const peer=new Peer(PRE+code);
+  let ventana=0.35, pasos=[], t0=0, ultimo=0, puntos=0;
+  let apagar;
+  function juzgar(texto,ok){
+    const j=$('juicio'), pi=$('pista');
+    j.textContent=(ok?'✔ ':'✖ ')+texto; j.style.color=ok?'#3dff9a':'#ff5b66';
+    j.classList.remove('ver'); void j.offsetWidth; j.classList.add('ver');
+    pi.className=ok?'bien':'fallo';
+    clearTimeout(apagar); apagar=setTimeout(()=>pi.className='',300);
+  }
+  peer.on('open',()=>{$('codigo').textContent=code;$('enlaceP').value=40;});
+  peer.on('error',e=>$('aviso').textContent='Error de conexión ('+e.type+'). Recarga la página.');
+  peer.on('connection',c=>{
+    $('aviso').textContent='Celular conectado, recibiendo canción…';$('enlaceP').value=70;
+    c.on('data',d=>{
+      if(d.tipo==='mapa'){
+        $('enlaceP').value=100;$('aviso').textContent='¡Listo! A bailar';
+        ventana=d.ventana; $('zona').style.height=(ventana*2*32)+'%';
+        pasos.forEach(p=>p.el.remove()); puntos=0; $('marcador').textContent=0;
+        pasos=d.pasos.map(p=>{const el=document.createElement('div');el.className='paso';
+          el.textContent=FLECHA[p.dir];el.hidden=true;$('pista').appendChild(el);return{...p,el}});
+      }
+      if(d.tipo==='t'){t0=d.t;ultimo=performance.now();}
+      if(d.tipo==='mov'){
+        const p=pasos.find(p=>!p.hecho&&!p.fallo&&p.dir===d.dir&&Math.abs(p.t-d.t)<ventana);
+        if(p){p.hecho=true;const bien=Math.abs(p.t-d.t)<ventana/2;puntos+=bien?100:50;
+          juzgar(bien?'¡Perfecto!':'Bien',true);$('marcador').textContent=puntos;}
+        else if(pasos.some(p=>!p.hecho&&!p.fallo&&Math.abs(p.t-d.t)<ventana))juzgar('Dirección equivocada',false);
+      }
+    });
+  });
+  (function dibujar(){
+    const ahora=t0+Math.min((performance.now()-ultimo)/1000,0.3);
+    for(const p of pasos){
+      const falta=p.t-ahora, ver=!p.hecho&&falta<2.5&&falta>-0.4;
+      p.el.hidden=!ver;
+      if(!p.hecho&&!p.fallo&&falta<-0.5){p.fallo=true;juzgar('Fallo',false);}
+      if(ver)p.el.style.top=(20+falta/2.5*80)+'%';
+    }
+    const actual=pasos.find(p=>ahora>=p.t-0.05&&ahora<p.t+0.45);
+    if($('con3d').checked)animarAvatar(actual?actual.dir:'',ultimo>0&&performance.now()-ultimo<600);
+    requestAnimationFrame(dibujar);
+  })();
+};
+
+// separación entre pasos (s), umbral del golpe, margen de acierto (s), pausa del sensor (ms)
+const NIVELES={facil:{sep:1.3,umbral:1.6,ventana:0.45,pausa:550},
+  normal:{sep:0.8,umbral:1.4,ventana:0.35,pausa:500},
+  dificil:{sep:0.5,umbral:1.2,ventana:0.27,pausa:320}};
+
+const respirar=()=>new Promise(r=>setTimeout(r,30));
+const leer=(archivo,avance)=>new Promise((ok,mal)=>{const r=new FileReader();
+  r.onprogress=e=>avance(e.loaded/e.total*20,'Leyendo');r.onload=()=>ok(r.result);r.onerror=mal;r.readAsArrayBuffer(archivo);});
+
+async function analizar(archivo,ctx,avance){
+  const datos=await leer(archivo,avance);
+  avance(20,'Decodificando'); await respirar();
+  const audio=await ctx.decodeAudioData(datos);
+  avance(50,'Separando los graves'); await respirar();
+  const off=new OfflineAudioContext(1,audio.length,audio.sampleRate);
+  const src=off.createBufferSource(), filtro=off.createBiquadFilter();
+  src.buffer=audio; filtro.type='lowpass'; filtro.frequency.value=160;
+  src.connect(filtro).connect(off.destination); src.start();
+  const x=(await off.startRendering()).getChannelData(0);
+  const n=Math.floor(audio.sampleRate*0.05), E=[];
+  for(let i=0;i+n<x.length;i+=n){
+    let s=0;for(let j=i;j<i+n;j++)s+=x[j]*x[j];E.push(s/n);
+    if(E.length%200===0){avance(70+30*i/x.length,'Buscando el ritmo');await respirar();}
+  }
+  return{audio,E};
+}
+
+function crearPasos(E,nivel){
+  const pasos=[], dirs=Object.keys(FLECHA); let previo=-9, dirAnt='';
+  for(let i=1;i<E.length-1;i++){
+    const v=E.slice(Math.max(0,i-20),i+20), media=v.reduce((a,b)=>a+b)/v.length, t=i*0.05;
+    if(t>3&&t-previo>nivel.sep-0.001&&E[i]>media*nivel.umbral&&E[i]>E[i-1]&&E[i]>=E[i+1]){
+      const op=dirs.filter(d=>d!==dirAnt); dirAnt=op[Math.floor(Math.random()*op.length)];
+      pasos.push({t,dir:dirAnt}); previo=t;
+    }
+  }
+  return pasos;
+}
+
+$('esControl').onclick=()=>{
+  $('inicio').hidden=true; $('control').hidden=false;
+  $('inv').checked=/iPhone|iPad/.test(navigator.userAgent);
+};
+
+let ctx, cancion=null, turno=0, peerCel=null;
+$('mp3').onchange=async()=>{
+  const archivo=$('mp3').files[0], yo=++turno, barra=$('carga');
+  cancion=null; $('empezar').disabled=true;
+  if(!archivo){barra.hidden=true;return;}
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();
+  const avance=(v,texto)=>{if(yo!==turno)return;barra.value=v;$('estado').textContent=texto+'… '+Math.round(v)+'%';};
+  barra.hidden=false; avance(0,'Leyendo');
+  try{
+    const r=await analizar(archivo,ctx,avance);
+    if(yo!==turno)return;
+    cancion=r; barra.value=100; $('empezar').disabled=false;
+    $('estado').textContent='Canción lista. Escribe el código y empieza.';
+  }catch(e){if(yo===turno){barra.hidden=true;$('estado').textContent='No se pudo leer la canción. Prueba con un MP3.';}}
+};
+
+$('empezar').onclick=async()=>{
+  const code=$('cod').value.trim(), decir=m=>$('estado').textContent=m;
+  if(!cancion||!code)return decir('Falta el código o la canción.');
+  ctx.resume();
+  try{
+    if(typeof DeviceMotionEvent!=='undefined'&&DeviceMotionEvent.requestPermission){
+      if(await DeviceMotionEvent.requestPermission()!=='granted')return decir('Permite el acceso al movimiento y vuelve a intentar.');
+    }
+    $('empezar').disabled=true; decir('Conectando…');
+    const nivel=NIVELES[$('nivel').value];
+    const audio=cancion.audio, pasos=crearPasos(cancion.E,nivel);
+    const barra=$('enlaceC'), paso=(v,m)=>{barra.hidden=false;barra.value=v;decir(m+' '+v+'%');};
+    if(peerCel)peerCel.destroy();
+    const peer=peerCel=new Peer();
+    paso(25,'Conectando con el servidor…');
+    let espera;
+    const fallar=m=>{clearTimeout(espera);peer.destroy();barra.hidden=true;$('empezar').disabled=false;decir(m);};
+    espera=setTimeout(()=>fallar('La conexión tardó demasiado. Revisa el código e inténtalo otra vez.'),15000);
+    peer.on('error',e=>fallar(e.type==='peer-unavailable'?'No encontré esa pantalla. Revisa el código.':'No se pudo conectar ('+e.type+'). Inténtalo otra vez.'));
+    peer.on('open',()=>{
+      paso(60,'Buscando la pantalla…');
+      const c=peer.connect(PRE+code,{reliable:true});
+      c.on('open',()=>{
+        clearTimeout(espera); paso(90,'Enviando los pasos…');
+        c.send({tipo:'mapa',pasos,ventana:nivel.ventana});
+        const src=ctx.createBufferSource(); src.buffer=audio; src.connect(ctx.destination);
+        const inicio=ctx.currentTime+1; src.start(inicio);
+        const t=()=>ctx.currentTime-inicio;
+        const reloj=setInterval(()=>c.send({tipo:'t',t:t()}),100);
+        let libre=0;
+        const mover=e=>{
+          const a=e.acceleration, ms=performance.now();
+          if(!a||a.x===null||ms<libre)return;
+          const s=$('inv').checked?-1:1, x=a.x*s, y=a.y*s;
+          if(Math.max(Math.abs(x),Math.abs(y))<7)return;
+          libre=ms+nivel.pausa;
+          const dir=Math.abs(x)>Math.abs(y)?(x>0?'der':'izq'):(y>0?'arriba':'abajo');
+          c.send({tipo:'mov',dir,t:t()}); decir('Movimiento: '+FLECHA[dir]);
+        };
+        addEventListener('devicemotion',mover);
+        src.onended=()=>{clearInterval(reloj);removeEventListener('devicemotion',mover);$('empezar').disabled=false;decir('Fin de la canción.');};
+        barra.value=100; decir('¡A bailar! Mira la pantalla.');
+      });
+    });
+  }catch(e){$('empezar').disabled=false;decir('No se pudo empezar. Recarga la página.');}
+};
+</script>
+</body>
+</html>
